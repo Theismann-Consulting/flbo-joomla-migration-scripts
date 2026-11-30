@@ -1,0 +1,264 @@
+/* Example Club on Cassiopeia (child template "example").
+   Reproduces the former old template design: 940px layout, Open Sans 12px, #2184cd blue menu bar and
+   sidebar menus, uppercase headings, grey breadcrumb bar. Loaded by Cassiopeia after its own CSS.
+   Source: migration-scripts/site-migrations/example/template (deploy with site-migrations/example/migrate.py). */
+
+@import url("https://fonts.googleapis.com/css?family=Open+Sans:400,300,300italic,700,600,800&display=swap");
+
+:root {
+  --example-blue: #2184cd;
+  --example-blue-hover: #41a1d6;
+  --example-text: #333;
+  --example-grey-bg: #f5f5f5;
+  --example-gutter: 20px;
+  --example-col: 220px; /* 4 × 220 + 3 × 20 = 940 */
+  --cassiopeia-color-primary: #2184cd;
+  --cassiopeia-color-link: #2184cd;
+  --cassiopeia-color-hover: #666;
+  --link-color: #2184cd;
+  --link-color-rgb: 33, 132, 205;
+  --link-hover-color: #666;
+}
+
+/* ── Base ──────────────────────────────────────────────────────────────────── */
+body {
+  font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--example-text);
+  background: #fff;
+}
+a, a:not([class]) { color: var(--example-blue); text-decoration: none; }
+a:hover, a:focus { color: #666; text-decoration: underline; }
+p { margin: 0 0 20px; line-height: 20px; color: #333; }
+ul, ol { padding: 0; margin: 0 0 9px 25px; }
+ul ul, ul ol, ol ol, ol ul { margin-bottom: 0; }
+li { line-height: 25px; }
+
+h1, h2, h3, h4, h5, h6 { margin: 12px 0; font-family: inherit; font-weight: bold; color: inherit; }
+h1 { font-size: 26px; line-height: 28px; text-transform: uppercase; }
+h2 { font-size: 20px; line-height: 25px; text-transform: uppercase; }
+h3 { font-size: 18px; line-height: 23px; text-transform: uppercase; }
+h4 { font-size: 14px; line-height: 16px; }
+h5 { font-size: 13px; line-height: 15px; }
+h6 { font-size: 12px; line-height: 14px; }
+/* Joomla 4+ renders the article title as <h1> where Joomla 3 used <h2> */
+.com-content-article .page-header h1, .item-page > .page-header h1 { font-size: 20px; line-height: 25px; }
+.page-header { margin: 2px 0 15px; padding-bottom: 5px; border-bottom: 1px solid #ccc; }
+
+/* ── Grid: fixed 940px with 220/460/220 columns and 20px gutters ──────────────── */
+.wrapper-static .container-header,
+.wrapper-static .site-grid,
+.wrapper-static .container-footer {
+  grid-template-columns: [full-start] minmax(0, 1fr) [main-start] repeat(4, minmax(0, var(--example-col))) [main-end] minmax(0, 1fr) [full-end];
+}
+.site-grid { column-gap: var(--example-gutter); grid-gap: 0 var(--example-gutter); }
+.site-grid > .full-width, .container-header > .grid-child, .container-footer > .grid-child { padding-left: 0; padding-right: 0; }
+.container-component, .container-sidebar-left, .container-sidebar-right { padding-top: 0; }
+
+/* ── Header: 940px row with the logo left and the club's script title right, then the blue menu bar ── */
+.container-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 20px 0 0;
+  background: #fff;
+  background-image: none;
+  box-shadow: none;
+  color: var(--example-text);
+}
+.container-header > .grid-child { padding: 0; margin: 0; max-width: none; }
+.container-header > .grid-child:has(.navbar-brand) { order: 1; width: auto; flex: 0 0 auto; }
+.container-header > .container-below-top { order: 2; width: auto; flex: 1 1 auto; justify-content: flex-end; }
+.container-header > .container-nav { order: 3; width: 100%; flex: 0 0 100%; }
+.container-header .navbar-brand { padding: 0; margin: 0; }
+.container-header .brand-logo img { max-height: 85px; width: auto; }
+.container-header .container-below-top .mod-custom p { margin: 0; }
+.container-header .container-below-top img { max-width: 100%; height: auto; }
+
+/* Main menu bar */
+.container-header .container-nav {
+  margin: 20px 0 10px;
+  padding: 0;
+  background-color: var(--example-blue);
+  border-radius: 4px;
+  box-shadow: 0 1px 0 #000;
+}
+.container-header .container-nav nav, .container-header .container-nav .navbar { margin: 0; padding: 0; width: 100%; }
+.container-header .metismenu.mod-menu { margin: 0; padding: 0; flex: 1; }
+.container-header .metismenu.mod-menu .metismenu-item { padding: 0; font-size: 14px; line-height: 20px; }
+.container-header .metismenu > li + li { margin-left: 0; }
+.container-header .metismenu > li > a:after, .container-header .metismenu > li > button:before { content: none; }
+.container-header .metismenu.mod-menu .metismenu-item > a {
+  display: block;
+  padding: 15px 20px;
+  color: #fff;
+  text-decoration: none;
+  border-right: 1px solid rgba(0, 0, 0, .2);
+  box-shadow: -1px 0 0 rgba(255, 255, 255, .2) inset;
+}
+.container-header .metismenu.mod-menu .metismenu-item.level-1:first-child > a { border-radius: 4px 0 0 4px; }
+.container-header .metismenu.mod-menu .metismenu-item.level-1.active > a,
+.container-header .metismenu.mod-menu .metismenu-item.level-1 > a:hover,
+.container-header .metismenu.mod-menu .metismenu-item.level-1 > a:focus {
+  background-color: var(--example-blue-hover);
+  color: #fff;
+  text-decoration: none;
+}
+/* drop-downs */
+.container-header .metismenu.mod-menu .mm-collapse { background: rgba(0, 0, 0, .7); border-radius: 5px; padding: 5px 0; }
+.container-header .metismenu.mod-menu .mm-collapse a { color: #fff; padding: 3px 20px; font-size: 13px; border: 0; box-shadow: none; }
+.container-header .metismenu.mod-menu .mm-collapse a:hover { background-color: var(--example-blue); text-decoration: none; }
+.container-header .navbar-toggler { color: #fff; border-color: rgba(255, 255, 255, .5); margin: 8px; }
+
+/* ── Module boxes: Cassiopeia's "card" chrome without the card look (title + content, like before) ── */
+.site-grid .card { background: none; border: 0; border-radius: 0; box-shadow: none; margin-bottom: 20px; }
+.site-grid .card > .card-header {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 12px 0;
+  font-size: 18px;
+  line-height: 23px;
+  font-weight: bold;
+  text-transform: uppercase;
+  color: var(--example-text);
+}
+.site-grid .card > .card-body { padding: 0; }
+
+/* Sidebar menus: blue boxes, white text; active/hover light grey */
+.container-sidebar-left .mod-menu, .container-sidebar-right .mod-menu { margin: 0 0 18px; padding: 0; list-style: none; }
+.container-sidebar-left .mod-menu li, .container-sidebar-right .mod-menu li { margin: 0 0 1px; }
+.container-sidebar-left .mod-menu li > a, .container-sidebar-left .mod-menu li > span,
+.container-sidebar-right .mod-menu li > a, .container-sidebar-right .mod-menu li > span {
+  display: block;
+  padding: 10px 14px;
+  font-size: 12px;
+  line-height: 25px;
+  color: #fff;
+  background-color: var(--example-blue);
+  text-decoration: none;
+}
+.container-sidebar-left .mod-menu li.active > a, .container-sidebar-left .mod-menu li > a:hover, .container-sidebar-left .mod-menu li > a:focus,
+.container-sidebar-right .mod-menu li.active > a, .container-sidebar-right .mod-menu li > a:hover, .container-sidebar-right .mod-menu li > a:focus {
+  background: #f7f7f7;
+  color: #666;
+}
+.container-sidebar-left .mod-menu li ul, .container-sidebar-right .mod-menu li ul { margin: 1px 0 0; padding: 0; list-style: none; }
+.container-sidebar-left .mod-menu li li > a, .container-sidebar-right .mod-menu li li > a { padding-left: 30px; }
+
+/* ── Breadcrumbs: grey bar with the location pin and Joomla 3's orange arrow ───── */
+.mod-breadcrumbs__wrapper { margin: 5px 0; }
+.mod-breadcrumbs.breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4em;
+  padding: 5px 15px;
+  margin: 0;
+  background-color: var(--example-grey-bg);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.mod-breadcrumbs .breadcrumb-item + .breadcrumb-item { padding-left: 0; }
+.mod-breadcrumbs .breadcrumb-item + .breadcrumb-item::before {
+  content: url("../../../../system/images/arrow.png");
+  float: none;
+  padding: 0 .5em 0 .2em;
+  color: inherit;
+}
+.mod-breadcrumbs .breadcrumb-item.active, .mod-breadcrumbs__divider { color: #999; }
+
+/* ── Forms & buttons ────────────────────────────────────────────────────────── */
+.btn-primary, .btn-primary:visited {
+  color: #fff;
+  background-color: var(--example-blue);
+  border-color: rgba(0, 0, 0, .3);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, .25);
+}
+.btn-primary:hover, .btn-primary:focus { background-color: var(--example-blue-hover); border-color: rgba(0, 0, 0, .3); color: #fff; }
+
+/* Login module (html/mod_login/default.php): compact fields with icon boxes on the left */
+.example-login .input-group { width: 131px; flex-wrap: nowrap; margin-bottom: 10px; }
+.example-login .input-group-text { padding: 4px 6px; background: #ccc; border-color: #ccc; color: #333; font-size: 12px; }
+.example-login .form-control { height: 28px; padding: 4px 6px; font-size: 12px; border-color: #ccc; border-radius: 0 3px 3px 0; }
+.example-login .form-check { display: flex; align-items: center; gap: 4px; padding-left: 0; margin: 0 0 6px; }
+.example-login .form-check-input { float: none; margin: 0; }
+.example-login .btn { padding: 4px 12px; font-size: 12px; line-height: 20px; border-radius: 4px; }
+.example-login ul { margin: 14px 0 0; padding: 0; list-style: none; }
+.example-login ul li { line-height: 25px; }
+
+/* Contact page tabs (generated html/com_contact/contact/default.php) */
+.example-tabs.nav-tabs { border-bottom: 1px solid #ddd; margin: 15px 0 0; }
+.example-tabs .nav-link {
+  margin-right: 2px;
+  padding: 8px 12px;
+  line-height: 18px;
+  color: #fff;
+  background-color: var(--example-blue);
+  border: 1px solid transparent;
+  border-radius: 4px 4px 0 0;
+}
+.example-tabs .nav-link:hover { background-color: var(--example-blue-hover); color: #fff; text-decoration: none; }
+.example-tabs .nav-link.active { color: #555; background-color: #fff; border-color: #ddd #ddd transparent; }
+.example-tab-content { padding-top: 15px; }
+
+/* ── Footer ─────────────────────────────────────────────────────────────────── */
+.container-footer {
+  background: #fff;
+  background-image: none;
+  color: var(--example-text);
+  margin-top: 20px;
+  padding: 20px 0 40px;
+}
+.container-footer a { color: var(--example-blue); }
+.container-footer .grid-child { padding: 0; }
+.example-tab-content > .tab-pane { display: none; }
+.example-tab-content > .tab-pane.active { display: block; }
+
+/* ── Measured fine-tuning against the production site (Joomla 3), same page, same 1300px viewport ─────── */
+/* menu bar 44px high, starting at the same height as before */
+.container-header .container-nav { margin-top: 21px; }
+.container-header .metismenu.mod-menu .metismenu-item > a { padding: 12px 20px; }
+/* no extra gap between the menu bar and the content row */
+.site-grid { margin-top: 0; padding-top: 0; row-gap: 0; }
+.site-grid > .container-component, .site-grid > .container-sidebar-left, .site-grid > .container-sidebar-right { margin-top: 0; padding-top: 0; }
+/* breadcrumb: Cassiopeia's px-3/py-2 utilities are !important */
+.mod-breadcrumbs.breadcrumb.px-3, .mod-breadcrumbs.breadcrumb.py-2 { padding: 5px 15px !important; }
+.mod-breadcrumbs__wrapper { margin: 5px 0; }
+/* sidebar menu items: Cassiopeia pads each <li> by 3px */
+.container-sidebar-left .mod-menu > li, .container-sidebar-right .mod-menu > li,
+.container-sidebar-left .mod-list li, .container-sidebar-right .mod-list li { padding: 0; }
+/* the race-results pages show a file in a frame: keep its border and full width */
+.com-wrapper iframe, iframe.wrapper, .contentpane iframe { width: 100% !important; border: 2px inset #767676; }
+/* slim footer */
+.container-footer { margin-top: 0; padding: 20px 0 8px; }
+.mod-breadcrumbs__wrapper { margin: 5px 0 !important; }
+.mod-breadcrumbs.breadcrumb { line-height: 25px; }
+/* module boxes: J3 blocks collapsed their margins (18px between modules); Cassiopeia's flex cards don't */
+.site-grid .card { margin: 0; }
+.site-grid .card + .card > .card-header { margin-top: 0; }
+.site-grid .card > .card-body > .mod-menu:last-child { margin-bottom: 18px; }
+/* race-results frame: no inner padding around it (J4's wrapper adds 15px) */
+.com-wrapper, .contentpane { padding: 0; }
+/* Cassiopeia spaces the content and the first sidebar card 1em down; Joomla 3 didn't */
+.container-component > main { margin-top: 0; }
+.site-grid .container-sidebar-left > .card, .site-grid .container-sidebar-right > .card { margin-top: 0 !important; margin-bottom: 0 !important; }
+/* frame border outside its 460px, as before */
+.com-wrapper iframe, iframe.wrapper, .contentpane iframe { box-sizing: content-box; }
+
+/* Article start: in Joomla 3 the breadcrumb's 5px bottom margin collapsed into the title's 12px top margin;
+   in Cassiopeia's layout they add up, so take the 5px back on the article title */
+.com-content-article > .page-header h1, .com-content-article > .page-header h2 { margin-top: 7px; }
+/* content images: Bootstrap 2 drew image padding outside the width; Bootstrap 5 squeezes it inside */
+.container-component img { box-sizing: content-box; }
+/* login box spacing, as before: Remember Me 23px, a 13px/18px button, links 9px below */
+.example-login .form-check { margin: 0; min-height: 23px; }
+.example-login .btn { font-size: 13px; line-height: 18px; }
+.example-login ul { margin: 9px 0 9px; }
+.example-login .input-group { margin-bottom: 9px; }
+/* footer right after the content (Cassiopeia pins it to the bottom of the window on short pages) */
+.site-grid { margin-bottom: 0 !important; }
+.container-footer { margin-top: 20px; }

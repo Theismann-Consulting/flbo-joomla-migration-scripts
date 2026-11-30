@@ -1,0 +1,5 @@
+# Optional: allow SSH port forwarding on the rig's SFTP server (setup.sh --forwarding)
+services:
+  sftp:
+    volumes:
+      - ./sshd_config.forwarding:/etc/ssh/sshd_config:ro

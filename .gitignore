@@ -1,0 +1,16 @@
+# Credentials: site files and root .env hold passwords/tokens
+.env
+sites/*.env
+!sites/*.env.example
+# Reports, DB dumps and config backups can contain personal data or secrets
+reports/
+.jmig_known_hosts
+__pycache__/
+*.pyc
+tests/docker/.data/
+
+# Per-site template moves hold a site's design, settings and history: keep them private.
+# Only the shared tools and the anonymised example are published.
+site-migrations/*/
+!site-migrations/tools/
+!site-migrations/example/

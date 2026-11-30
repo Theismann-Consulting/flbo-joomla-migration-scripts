@@ -1,0 +1,16 @@
+#<?php die('Forbidden.'); ?>
+#Date: 2026-11-29 20:30:00 UTC
+#Software: Joomla! 5.4.11 Stable [ Kutegemea ] 13-November-2026 16:00 GMT
+
+#Fields: datetime	priority clientip	category	message
+2026-11-29T20:32:05+00:00	INFO 203.0.113.10	update	Update to version 4.4.14 is complete.
+2026-11-29T22:06:42+00:00	INFO 203.0.113.10	update	Update started by user Admin User (42). Old version is 4.4.14.
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	Start of SQL updates.
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	The current database version (schema) is 4.4.4-2024-03-28.
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	Ran query from file 5.0.0-2023-08-30. Query text: UPDATE `#__extensions`    SET `locked` = 0  WHERE `type` = 'plugin' AND `element.
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	Ran query from file 5.0.0-2023-09-02. Query text: INSERT INTO `#__extensions` (`name`, `type`, `element`, `folder`, `client_id`, `.
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	Ran query from file 5.0.0-2023-09-02. Query text: INSERT INTO `#__mail_templates` (`template_id`, `extension`, `language`, `subjec.
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	JInstaller: :Install: Error SQL Duplicate entry 'plg_task_privacyconsent.request.reminder-' for key 'jos_mail_templates.PRIMARY'
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	End of SQL updates - INCOMPLETE.
+2026-11-29T22:06:48+00:00	ERROR	203.0.113.10	update	An error has occurred while running "installer::parseSchemaUpdates". Code: 0. Message: installer::parseSchemaUpdates finished with "false" result..
+2026-11-29T22:06:48+00:00	INFO	203.0.113.10	update	Update to version 5.4.11 is complete.

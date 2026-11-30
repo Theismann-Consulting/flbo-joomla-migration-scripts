@@ -1,0 +1,23 @@
+[[source]]
+url = "https://pypi.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[packages]
+paramiko = "*"
+pymysql = "*"
+requests = "*"
+rich = "*"
+beautifulsoup4 = "*"
+python-dotenv = "*"
+pillow = "*"
+numpy = "*"
+
+[dev-packages]
+pytest = "*"
+
+[requires]
+python_version = "3.12"
+
+[scripts]
+jmig = "python -m jmig"

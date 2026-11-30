@@ -1,0 +1,24 @@
+# Throwaway Joomla 3.10 rig for exercising jmig (not a working website:
+# the schema and files are real, Apache only serves the PHP probe).
+services:
+  db:
+    image: mariadb:10.6
+    environment:
+      MARIADB_ROOT_PASSWORD: rootpw
+      MARIADB_DATABASE: j3test
+      MARIADB_USER: j3user
+      MARIADB_PASSWORD: j3pass
+    ports: ["127.0.0.1:33306:3306"]
+  sftp:
+    image: atmoz/sftp:alpine
+    command: test:testpw:1000:1000
+    volumes: ["./.data/site:/home/test/site"]
+    ports: ["127.0.0.1:2222:22"]
+  web:
+    build: {context: ., dockerfile: Dockerfile.web}
+    image: jmig-rig-web:8.0
+    # Serve the files from the same absolute path SFTP maps to (/home/test/site),
+    # like IONOS, so PHP's __DIR__ matches the SFTP layout.
+    volumes: ["./.data/site:/home/test/site"]
+    command: ["sh", "-c", "rm -rf /var/www/html && ln -s /home/test/site /var/www/html && exec apache2-foreground"]
+    ports: ["127.0.0.1:8088:80"]
