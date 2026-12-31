@@ -12,6 +12,7 @@ beautifulsoup4 = "*"
 python-dotenv = "*"
 pillow = "*"
 numpy = "*"
+boto3 = "*"
 
 [dev-packages]
 pytest = "*"
@@ -21,3 +22,4 @@ python_version = "3.12"
 
 [scripts]
 jmig = "python -m jmig"
+js3 = "python -m js3"

@@ -24,7 +24,7 @@ Commands
   fix <name> [--apply] [--via api|db]
        paths | clear-cache | disable-ext --id N.. | remove-orphans [--id N..] |
        disable-update-sites (--id N.. | --unreachable) | utf8mb4 |
-       template-compat | disable-passwordless | schema-resume
+       template-compat | disable-passwordless | schema-resume | removed-api | template-copy
   diagnose [URL..] [--allow-prod] stack trace for a broken page (debug mode for a few seconds)
   visual [--reference URL] [--label L]
                                  every page vs a baseline: screenshots, pixel diff, structure, JS errors
@@ -57,8 +57,8 @@ from .config import load_site, timestamp
 console = Console()
 LEVEL_STYLE = {"BLOCKER": "bold red", "WARN": "yellow", "INFO": "cyan", "OK": "green"}
 DB_FIXES = {"disable-ext", "remove-orphans", "disable-update-sites", "utf8mb4",
-            "disable-passwordless", "schema-resume"}
-FILE_FIXES = {"template-compat"}
+            "disable-passwordless", "schema-resume", "removed-api"}
+FILE_FIXES = {"template-compat", "template-copy"}
 API_FIXES = {"disable-ext", "disable-passwordless"}  # fixes with an API route (plugins only, J4+)
 
 
@@ -85,7 +85,7 @@ def parse(argv):
     f = sub.add_parser("fix")
     f.add_argument("name", choices=["paths", "clear-cache", "disable-ext", "remove-orphans", "disable-update-sites",
                                     "utf8mb4", "template-compat", "disable-passwordless",
-                                    "schema-resume"])
+                                    "schema-resume", "removed-api", "template-copy"])
     f.add_argument("--apply", action="store_true"); f.add_argument("--via", choices=["api", "db"])
     f.add_argument("--id", type=int, action="append", default=[]); f.add_argument("--force", action="store_true")
     f.add_argument("--unreachable", action="store_true")
@@ -350,6 +350,8 @@ def main(argv=None):
                 "template-compat": lambda: fx.template_compat(),
                 "disable-passwordless": lambda: fx.disable_passwordless(api=api),
                 "schema-resume": lambda: fx.schema_resume(),
+                "removed-api": lambda: fx.removed_api(),
+                "template-copy": lambda: fx.template_copy(),
             }[args.name]()
             if not args.apply:
                 console.print("\n(dry run: nothing changed; add --apply to make these changes)")

@@ -31,7 +31,7 @@ def test_upgrade_path(version, stages):
     assert K.upgrade_path(version) == stages
 
 
-@pytest.mark.parametrize("version,stage", [("3.10.12", "4.4"), ("4.2.0", "4.4"), ("4.4.14", "5.4"),
+@pytest.mark.parametrize("version,stage", [("3.9.24", "3.10"), ("3.10.12", "4.4"), ("4.2.0", "4.4"), ("4.4.14", "5.4"),
                                            ("5.1.0", "5.4"), ("5.4.11", "6"), ("6.2.1", None)])
 def test_stage_for(version, stage):
     assert stage_for(version) == stage
@@ -219,3 +219,205 @@ def test_bridge_php_has_ip_lock_and_readonly_transaction():
     assert "START TRANSACTION READ ONLY" in php and "ROLLBACK" in php
     assert "OUTFILE|DUMPFILE" in php and "LOAD_FILE" in php
     assert "hash_equals" in php
+
+
+def test_parse_session_joomla3_log_without_started_by_and_stalled_finalise():
+    lines = [
+        "2026-12-07T16:11:56+00:00\tINFO 203.0.113.10\tupdate\tStarting installation of new version.",
+        "2026-12-07T16:12:02+00:00\tINFO 203.0.113.10\tupdate\tFinalising installation.",
+        "2026-12-07T16:12:04+00:00\tINFO 203.0.113.10\tupdate\tUpdate to version 3.10.12 is complete.",
+        "2026-12-07T16:27:10+00:00\tINFO 203.0.113.10\tupdate\tStarting installation of new version.",
+    ]
+    s = SC.parse_session(lines)
+    assert s.started.startswith("2026-12-07T16:27:10")
+    assert not s.finalising and not s.complete_line and s.last_time.startswith("2026-12-07T16:27:10")
+    first = SC.parse_session(lines[:3])
+    assert first.finalising and first.complete_line and first.new_version == "3.10.12"
+
+
+def test_removed_api_rules_skip_guarded_calls():
+    import re
+    rules = [(re.compile(rx), why) for rx, why in K.REMOVED_API[4]]
+    hit = "if ($app->isSite()) {"
+    guarded = "$site = method_exists($app, 'isClient') ? $app->isClient('site') : $app->isSite();"
+    assert any(rx.search(hit) for rx, _ in rules)
+    assert any(g in guarded for g in K.REMOVED_API_GUARDS)
+
+
+def test_inplace_history_keeps_the_first_op_per_file(tmp_path):
+    import json as _json
+    from jmig.fixes import Fixer
+
+    class FakeSite:
+        name = "mysite-dev"
+
+        def subdir(self, name):
+            d = tmp_path / name
+            d.mkdir(exist_ok=True)
+            return d
+
+        def get(self, key, default=""):
+            return default
+
+    changes = FakeSite().subdir("changes")
+    (changes / "20260101-100000-template-compat.json").write_text(_json.dumps({"ops": [
+        {"op": "file", "path": "templates/tpl/index.php", "backup": "/b/1/index.php"},
+        {"op": "delete", "path": "templates/tpl/css/jmig-j4-compat.css", "dirs": []},
+        {"op": "file", "path": "templates/other/index.php", "backup": "/b/1/other.php"}]}))
+    (changes / "20260102-100000-template-compat.json").write_text(_json.dumps({"ops": [
+        {"op": "file", "path": "templates/tpl/index.php", "backup": "/b/2/index.php"}]}))
+    h = Fixer(None, FakeSite(), apply=False, log=lambda m: None)._inplace_history("tpl")
+    assert h["templates/tpl/index.php"]["backup"] == "/b/1/index.php"  # the pre-jmig original
+    assert h["templates/tpl/css/jmig-j4-compat.css"]["op"] == "delete"
+    assert not any(k.startswith("templates/other/") for k in h)
+
+
+def test_copy_takes_over_module_layouts_that_name_the_original(tmp_path):
+    """A module with "layout": "<original>:<name>" loads the original's unrepaired override (J4 fatal on
+    $item->params) even when the copy is active; it must be pointed at the copy's override."""
+    rows = {1: {"id": 1, "module": "mod_menu", "params": json.dumps({"menutype": "mainmenu", "layout": "orig:mainmenu"})},
+            2: {"id": 2, "module": "mod_login", "params": json.dumps({"layout": "orig:missing"})}}
+
+    class FakeRemote:
+        def query(self, sql, args=None):
+            return list(rows.values()) if "#__modules" in sql else []
+
+        def scalar(self, sql, args=None):
+            return rows[args[0]]["params"]
+
+        def execute(self, sql, args=None):
+            rows[args[1]]["params"] = args[0]
+
+        def exists(self, rel):
+            return rel == "templates/copy/html/mod_menu/mainmenu.php"
+
+    class FakeSite:
+        name = "mysite-prod"
+
+        def subdir(self, name):
+            d = tmp_path / name
+            d.mkdir(exist_ok=True)
+            return d
+
+    said = []
+    f = Fixer(FakeRemote(), FakeSite(), apply=True, log=said.append)
+    f._repoint_module_layouts("orig", "copy")
+    assert json.loads(rows[1]["params"]) == {"menutype": "mainmenu", "layout": "copy:mainmenu"}
+    assert json.loads(rows[2]["params"])["layout"] == "orig:missing"  # copy has no such override: left alone
+    assert any("REVIEW" in m and "mod_login" in m for m in said)
+    assert f.undo and f.undo[0]["id"] == 1
+
+
+def test_akeeba_check_survives_akeeba_8_to_9_swap():
+    """Baseline taken in #__ak_stats (id 15); Akeeba 9+ then replaces it with #__akeebabackup_backups, ids from 1."""
+    from jmig.pipeline import Pipeline
+
+    new_rows = [{"id": 2, "status": "complete", "backupstart": "2026-12-31 18:52:41", "archivename": "b.jpa",
+                 "absolute_path": "/srv/b.jpa", "multipart": 1, "total_size": 5e6},
+                {"id": 1, "status": "complete", "backupstart": "2026-12-31 18:40:00", "archivename": "old.jpa",
+                 "absolute_path": "/srv/old.jpa", "multipart": 1, "total_size": 5e6}]
+
+    class Attr:
+        st_size = 5_000_000
+
+    class FakeRemote:
+        sftp = type("S", (), {"stat": staticmethod(lambda p: Attr())})()
+
+        def table_exists(self, t):
+            return t == "#__akeebabackup_backups"
+
+        def scalar(self, sql, args=None):
+            return 2
+
+        def query(self, sql, args=None):
+            if "backupstart >=" in sql:
+                return [r for r in new_rows if r["backupstart"] >= args[0]][:1]
+            return [r for r in new_rows if r["id"] > args[0]][:1]
+
+        def server_to_sftp(self, p):
+            return p
+
+    p = Pipeline.__new__(Pipeline)
+    p.state = {"steps": {}, "artifacts": {}}
+    p.remote = lambda: FakeRemote()
+    p.artifact = lambda k, v: p.state["artifacts"].__setitem__(k, v)
+    # recorded table differs: go by baseline time, not id
+    ok, detail = p._akeeba_check({"after_id": 15, "akeeba_table": "#__ak_stats", "baseline_utc": "2026-12-31 18:48:02"})
+    assert ok and "#2" in detail and p.state["artifacts"]["akeeba_archive"] == "/srv/b.jpa"
+    # saved by an older jmig (no table recorded): impossible id → falls back to the DB dump's end time
+    # (local time; converted to UTC, so use an aware timestamp here to keep the test timezone-independent)
+    p.state["steps"]["backup_db"] = {"ended": "2026-12-31T18:48:02+00:00"}
+    ok, detail = p._akeeba_check({"after_id": 15})
+    assert ok and "#2" in detail
+    # same table, nothing newer than the baseline id: still waiting
+    ok, _ = p._akeeba_check({"after_id": 2, "akeeba_table": "#__akeebabackup_backups", "baseline_utc": "x"})
+    assert not ok
+
+
+def test_parity_treats_jmig_template_copy_as_its_original(tmp_path):
+    from jmig.parity import compare
+
+    def audit(name, styles, exts):
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps({"facts": {"joomla_version": "4.4.14", "template_styles": styles,
+                                           "third_party_extensions": exts}}))
+        return p
+
+    orig_ext = {"type": "template", "element": "breeze", "folder": "", "client_id": 0, "enabled": 1, "version": "2.4.1"}
+    orig_style = {"template": "breeze", "client_id": 0, "home": "1", "title": "Breeze - Default"}
+    dev = audit("dev", [orig_style], [orig_ext])
+    prod = audit("prod", [dict(orig_style, home="0"),
+                          {"template": "site_prod_updated", "client_id": 0, "home": "1",
+                           "title": "Breeze - Default (updated)"}],
+                 [orig_ext, dict(orig_ext, element="site_prod_updated")])
+    results, _ = compare(dev, prod)
+    assert not [m for lvl, m in results if lvl == "BLOCKER"], results
+    assert any(lvl == "WARN" and "site_prod_updated" in m for lvl, m in results)
+    # both sides on their own copies: no warning either
+    dev2 = audit("dev2", [dict(orig_style, home="0"), {"template": "site_dev_updated", "client_id": 0, "home": "1",
+                                                      "title": "Breeze - Default (updated)"}],
+                 [orig_ext, dict(orig_ext, element="site_dev_updated")])
+    results, _ = compare(dev2, prod)
+    assert results == [("OK", "No differences in the compared facts")] or not [
+        m for lvl, m in results if lvl in ("BLOCKER", "WARN")], results
+    # a genuinely different template still blocks
+    other = audit("other", [dict(orig_style, template="other")], [dict(orig_ext, element="other")])
+    results, _ = compare(other, prod)
+    assert any(lvl == "BLOCKER" for lvl, _ in results)
+
+
+@pytest.mark.parametrize("dev_v,prod_v,level", [("5.4.11", "5.4.12", "WARN"), ("5.4.11", "6.0.0", "BLOCKER"),
+                                                ("4.4.14", "5.4.12", "BLOCKER")])
+def test_parity_joomla_patch_release_only_warns(tmp_path, dev_v, prod_v, level):
+    from jmig.parity import compare
+    files = []
+    for name, v in (("dev", dev_v), ("prod", prod_v)):
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps({"facts": {"joomla_version": v}}))
+        files.append(p)
+    results, _ = compare(*files)
+    assert [lvl for lvl, m in results if "Joomla" in m] == [level]
+
+
+@pytest.mark.parametrize("global_cap,contact_cap,level", [
+    ("recaptcha", "", "BLOCKER"),          # J3 plugin gone after the upgrade
+    ("powcaptcha", "", "OK"),
+    ("0", "recaptcha_invisible", "BLOCKER"),  # component override points at a disabled plugin
+    ("0", "", None),
+])
+def test_audit_flags_captcha_without_plugin(global_cap, contact_cap, level):
+    from jmig.audit import Audit
+
+    class FakeRemote:
+        def query(self, sql, args=None):
+            if "folder = 'captcha'" in sql:
+                return [{"element": "powcaptcha", "enabled": 1}, {"element": "recaptcha_invisible", "enabled": 0}]
+            return [{"element": "com_contact", "params": json.dumps({"captcha": contact_cap})}]
+
+        def joomla_config(self):
+            return {"captcha": global_cap}
+
+    a = Audit.__new__(Audit)
+    a.r, a.major, a.findings = FakeRemote(), 6, []
+    a.check_captcha()
+    assert [f.level for f in a.findings if f.area == "captcha"] == ([level] if level else [])

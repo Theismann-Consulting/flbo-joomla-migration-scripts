@@ -43,7 +43,7 @@ TRANSIENT = (socket.timeout, TimeoutError, ConnectionError, EOFError, paramiko.S
              requests.ConnectionError, requests.Timeout)
 TRANSIENT_MYSQL = {2003, 2006, 2013, 2055}
 RETRIES = 3
-DEFAULT_HEAL = "paths,cache,update-sites,utf8mb4,schema-resume,template-compat,no-passwordless"
+DEFAULT_HEAL = "paths,cache,update-sites,utf8mb4,removed-api,schema-resume,template-compat,no-passwordless"
 
 STEPS = ["preflight", "backup_db", "akeeba", "akeeba_download", "snapshot_pre", "audit_pre", "heal_pre", "gate", "parity",
          "package", "offline", "upgrade", "update_log", "post_cache", "heal_post", "db_fix", "audit_post", "online",
@@ -70,14 +70,36 @@ def stage_for(version: str) -> Optional[str]:
     """Next stage target for a version (None when on the final major)."""
     major, minor = _vtuple(version)[:2]
     if major == 3:
-        if minor < 10:
-            raise NeedsAttention(f"Joomla {version}: update to 3.10.12 first (a normal minor update in Joomla Update).")
-        return "4.4"
+        return "3.10" if minor < 10 else "4.4"  # 3.10 (latest J3) is required before the jump to J4
     if major == 4:
         return "4.4" if minor < 4 else "5.4"
     if major == 5:
         return "5.4" if minor < 4 else "6"
     return None
+
+
+STALL_SECONDS = 180
+
+
+class _Stalled(Exception):
+    def __init__(self, session):
+        self.session = session
+
+
+def _quiet_for(ts: str) -> float:
+    """Seconds since a Joomla log timestamp (0 if unparseable)."""
+    try:
+        t = dt.datetime.fromisoformat(ts)
+    except ValueError:
+        return 0
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return (dt.datetime.now(dt.timezone.utc) - t).total_seconds()
+
+
+def _blocks_minor_update(f) -> bool:
+    """Audit blockers that matter for a J3 minor update (the rest are about J4 and wait for the 4.4 stage)."""
+    return f.area in ("paths", "files") or (f.area == "database" and f.title.startswith("Cannot reach"))
 
 
 def reached(version: str, stage: str) -> bool:
@@ -398,9 +420,37 @@ class Pipeline:
     def _akeeba_table(self) -> Optional[str]:
         return next((t for t in self.AKEEBA_TABLES if self.remote().table_exists(t)), None)
 
-    def _akeeba_check(self, table: str, after_id: int) -> tuple[bool, str]:
-        rows = self.remote().query(
-            f"SELECT * FROM {table} WHERE id > %s ORDER BY id DESC LIMIT 1", (after_id,))  # columns vary by version
+    def _akeeba_baseline(self, st: dict) -> None:
+        """Remember which backups already exist: the newest id, the table it's in, and when (UTC)."""
+        table = self._akeeba_table()
+        st["after_id"] = int(self.remote().scalar(f"SELECT COALESCE(MAX(id), 0) FROM {table}") or 0) if table else 0
+        st["akeeba_table"] = table
+        st["baseline_utc"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        self.save_state()
+
+    def _akeeba_since(self, st: dict) -> str:
+        """UTC time the baseline was taken. Runs saved before it was recorded fall back to the end of the
+        DB dump step, which always runs just before this one."""
+        if st.get("baseline_utc"):
+            return st["baseline_utc"]
+        ended = self.state["steps"].get("backup_db", {}).get("ended") or self.state.get("created")
+        return dt.datetime.fromisoformat(ended).astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    def _akeeba_check(self, st: dict) -> tuple[bool, str]:
+        # Re-resolved on every poll: upgrading Akeeba 8 → 9+ while jmig waits swaps #__ak_stats for
+        # #__akeebabackup_backups, whose ids restart at 1.
+        table = self._akeeba_table()
+        if not table:
+            return False, "no Akeeba backup table (Akeeba being reinstalled?)"
+        switched = st.get("akeeba_table") not in (None, table) or (
+            st.get("akeeba_table") is None  # saved by an older jmig: table unknown, so check the id is possible
+            and int(self.remote().scalar(f"SELECT COALESCE(MAX(id), 0) FROM {table}") or 0) < st["after_id"])
+        if switched:  # ids from the old table mean nothing here: go by start time instead (backupstart is UTC)
+            rows = self.remote().query(f"SELECT * FROM {table} WHERE backupstart >= %s ORDER BY id DESC LIMIT 1",
+                                       (self._akeeba_since(st),))
+        else:
+            rows = self.remote().query(
+                f"SELECT * FROM {table} WHERE id > %s ORDER BY id DESC LIMIT 1", (st["after_id"],))  # columns vary by version
         if not rows:
             return False, "no new Akeeba backup yet"
         b = rows[0]
@@ -431,8 +481,7 @@ class Pipeline:
                                  "Install it, or set JMIG_SKIP_AKEEBA=1 to rely on the DB dump only.")
         st = self.state["steps"]["akeeba"]
         if "after_id" not in st:  # remember the baseline so a resumed run still recognises the new backup
-            st["after_id"] = int(self.remote().scalar(f"SELECT COALESCE(MAX(id), 0) FROM {table}") or 0)
-            self.save_state()
+            self._akeeba_baseline(st)
         url = self.site.get("JMIG_AKEEBA_FRONTEND_URL")
         if url:
             self.redact.add(url)
@@ -451,7 +500,7 @@ class Pipeline:
             [f"Open {self.site.url}/administrator/index.php?option={component}&view=Backup",
              "Click 'Backup Now' and let it finish.",
              "jmig watches Akeeba's backup records and continues when the backup is complete."],
-            check=lambda: self._akeeba_check(table, st["after_id"]), interval=20)
+            check=lambda: self._akeeba_check(st), interval=20)
 
     def step_akeeba_download(self):
         """Copy the Akeeba archive (all parts) to this machine, resumably, and verify it."""
@@ -617,6 +666,15 @@ class Pipeline:
             if ids:
                 fixer().disable_ext(ids)
                 done.append(f"disabled {ids}")
+        if ("removed-api" in heal and au.facts.get("removed_api_plugins")
+                and int(self.stage.split(".")[0]) > au.major):  # only on the step that crosses into the new major
+            hits = au.facts["removed_api_plugins"]
+            res = fixer().removed_api(hits)
+            for h in hits:
+                if h["extension_id"] in res["disabled"]:
+                    self.log.warning(f"    disabled {h['folder']}/{h['element']}: calls {h['why']}; "
+                                     "re-enable once it has a version for the new Joomla")
+            done.append(f"removed-api (repaired {res['repaired']}, disabled {res['disabled']})")
         if include_cache and "cache" in heal:
             fixer().clear_cache()
             done.append("cache")
@@ -631,6 +689,8 @@ class Pipeline:
         return _vtuple(v)[:2] >= lo, f"PHP is {v}"
 
     def _acked(self, f) -> bool:
+        if f.area == "extensions" and "functions Joomla" in f.title and "removed-api" in self.heal:
+            return True  # healed (disabled) before the upgrade
         for a in self.acks:
             area, _, text = a.partition(":")
             if f.area == area and (not text or text.lower() in f.title.lower()):
@@ -651,9 +711,14 @@ class Pipeline:
                 continue
             self.artifact("audit_pre_json", sorted(self.site.subdir("audits").glob(f"audit-*-pre-{self.stage}.json"))[-1])
             blockers = [f for f in au.findings if f.level == "BLOCKER"]
+            if self.stage == "3.10":
+                later = [f for f in blockers if not _blocks_minor_update(f)]
+                for f in later:
+                    self.log.info(f"    for the 4.4 stage (not needed for 3.10): [{f.area}] {f.title}")
+                blockers = [f for f in blockers if _blocks_minor_update(f)]
             php_block = [f for f in blockers if f.area == "php" and f.title.startswith("PHP ")]
             win = K.php_window(au.major, au.next_target)
-            if php_block and win:
+            if php_block and win and self.stage != "3.10":
                 lo, hi = win
                 target = ".".join(map(str, hi or lo))
                 self.wait_for(f"PHP {target} for the {self.stage} step",
@@ -756,6 +821,12 @@ class Pipeline:
     def _upgrade_instructions(self) -> list[str]:
         pkg = self.state["artifacts"].get("package", "<package>")
         admin = f"{self.site.url}/administrator/index.php?option=com_joomlaupdate"
+        if self.stage == "3.10":
+            return [f"1. Log in and open {admin} (Components → Joomla! Update)",
+                    "2. If it offers Joomla 3.10.x: click 'Install the Update'.",
+                    f"   Otherwise: 'Upload & Update' tab → choose {pkg} → Upload & Install.",
+                    "3. Wait for the 'Update completed' page.",
+                    "jmig is watching for Joomla 3.10 and will continue by itself."]
         if self.stage == "4.4":
             return [f"1. Log in and open {admin}",
                     "2. Check the 'Pre-Update Check' tab (acknowledged items are expected).",
@@ -788,9 +859,14 @@ class Pipeline:
             def finished():
                 s = SC.last_session(self.remote())
                 done = bool(s and (s.complete_line or s.incomplete or s.errors))
+                if not done and s and _quiet_for(s.last_time) > STALL_SECONDS:
+                    raise _Stalled(s)
                 return done, "Joomla Update finished" if done else "Joomla Update still finalising (database updates)…"
-            self.wait_for("Joomla Update to finish its database updates", ["(no action needed; the update is still running)"],
-                          check=finished, interval=5, timeout=1800)
+            try:
+                self.wait_for("Joomla Update to finish its database updates",
+                              ["(no action needed; the update is still running)"], check=finished, interval=5, timeout=1800)
+            except _Stalled as st:
+                return self._finalise_again(st.session)
             sess = SC.last_session(self.remote())
         if not (sess.incomplete or sess.errors):
             return f"update log clean: {sess.old_version} → {sess.new_version}"
@@ -822,6 +898,41 @@ class Pipeline:
             check=lambda: self._clean_update_after(started), interval=20)
         return f"database update resumed ({self.state['schema_resumed']['files']} files) and post-update steps re-run"
 
+    def _finalise_again(self, sess) -> str:
+        """Joomla's update stopped before finishing (usually an extension crashed it): the new files are in place,
+        but its database updates and clean-up never ran. Find the cause, then have Joomla run the update again."""
+        where = "before 'Finalising installation'" if not sess.finalising else "during its database updates"
+        self.log.error(f"Joomla Update stopped {where} (log quiet since {sess.last_time}). "
+                       "The files are new but the database wasn't updated.")
+        for line in self._recent_core_errors():
+            self.log.error(f"    Joomla error log: {line}")
+        culprits = self._plugins_using_removed_api()
+        if culprits:
+            res = Fixer(self.remote(), self.site, apply=True, log=self.log.info).removed_api(culprits)
+            for c in culprits:
+                verb = "disabled" if c["extension_id"] in res["disabled"] else "repaired"
+                self.log.warning(f"    {verb} {c['folder']}/{c['element']}: it calls {c['why']} (removed in Joomla 4)")
+        pkg = self.state.get("artifacts", {}).get("package", "the same Update package")
+        self.wait_for(
+            "Joomla Update to run again and finish",
+            [f"Open {self.site.url}/administrator/index.php?option=com_joomlaupdate",
+             f"'Upload & Update' tab → choose {pkg} → Upload & Install (the same version again),",
+             "  or 'Reinstall Joomla core files' if Joomla offers it.",
+             "If the admin shows an error, it names the extension that broke the update: disable that one first",
+             f"  (`pipenv run jmig {self.site.name} fix disable-ext --id N --apply --via db`).",
+             "jmig watches Joomla's update log and continues when a complete run is recorded."],
+            check=lambda: self._clean_update_after(sess.started), interval=20)
+        return "Joomla Update re-run after it stopped partway" + (f"; disabled {len(culprits)} plugin(s)" if culprits else "")
+
+    def _recent_core_errors(self, n: int = 3) -> list[str]:
+        t = self.remote().read_text("administrator/logs/joomla_core_errors.php") or ""
+        return [l.split("\t")[-1][:200] for l in t.splitlines() if l[:1].isdigit()][-n:]
+
+    def _plugins_using_removed_api(self) -> list[dict]:
+        """Enabled third-party plugins whose code calls functions the new Joomla removed (they crash every page)."""
+        from .audit import scan_removed_api
+        return scan_removed_api(self.remote(), int(self.stage.split(".")[0]))
+
     def _clean_update_after(self, started: str) -> tuple[bool, str]:
         from . import schema as SC
         s = SC.last_session(self.remote())
@@ -836,6 +947,8 @@ class Pipeline:
         return "cache/tmp cleared"
 
     def step_heal_post(self):
+        if self.stage == "3.10":
+            raise Skip("post-upgrade heals are for Joomla 4+")
         if not ({"template-compat", "no-passwordless"} & self.heal):
             raise Skip("no post-upgrade heals in JMIG_AUTO_HEAL")
         notes = []

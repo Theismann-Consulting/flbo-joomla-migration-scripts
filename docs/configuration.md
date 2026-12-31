@@ -27,7 +27,8 @@ credentials is readable by others.
 | `JMIG_BRIDGE_TTL` | Self-expiry of the HTTP bridge in seconds (default 600; jmig renews it during long runs). |
 | `JMIG_BRIDGE_IP_LOCK` | `1` (default): the HTTP bridge only answers your IP as the server sees it. Set `0` only if the host's proxy changes it between requests. |
 | `JMIG_API_TOKEN` | Joomla 4+ Web Services API token, for fixes run with `--via api`. |
-| `JMIG_AUTO_HEAL` | Fixes the pipeline applies by itself ([commands](commands.md)): `paths, cache, update-sites, utf8mb4, schema-resume, template-compat, no-passwordless`, optionally `orphans, disable-incompatible`. |
+| `JMIG_AUTO_HEAL` | Fixes the pipeline applies by itself ([commands](commands.md)): `paths, cache, update-sites, utf8mb4, removed-api, schema-resume, template-compat, no-passwordless`, optionally `orphans, disable-incompatible`. |
+| `JMIG_TEMPLATE_COPY` | `1` (default): `template-compat` repairs a copy of the template, `<site>_<env>_updated`, with copies of its styles, and moves the default style and menu assignments to it. `0`: repair the original in place. |
 | `JMIG_ACK` | Blockers you accept: `area` or `area:text`, comma-separated (same as `--ack`). |
 | `JMIG_AKEEBA_DOWNLOAD` | `1` (default): copy each new Akeeba archive to this machine. |
 | `JMIG_AKEEBA_FRONTEND_URL` | Optional: Akeeba's front-end backup URL (with its secret), so jmig starts the backup itself. |

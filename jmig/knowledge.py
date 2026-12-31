@@ -62,6 +62,21 @@ def upgrade_path(version: str) -> list[str]:
     return steps
 
 
+# PHP calls that a Joomla major removed. A plugin making them crashes every page it runs on (system plugins:
+# the whole site and admin, and Joomla Update's own finalising step).
+REMOVED_API = {
+    4: [(r"->isSite\s*\(", "isSite()"), (r"->isAdmin\s*\(", "isAdmin()"), (r"\bJRequest::", "JRequest"),
+        (r"\bJError::", "JError"), (r"->getCfg\s*\(", "getCfg()")],
+}
+# Calls with an exact replacement that already works on Joomla 3.7+ (so the repair is safe before the upgrade too).
+REMOVED_API_REPAIRS = {
+    "isSite()": (r"->isSite\s*\(\s*\)", "->isClient('site')"),
+    "isAdmin()": (r"->isAdmin\s*\(\s*\)", "->isClient('administrator')"),
+}
+# A line mentioning one of these is a guarded, version-aware call, not a crash.
+REMOVED_API_GUARDS = ("isClient", "method_exists", "version_compare", "JVERSION", "is_callable")
+
+
 # Core templates
 J3_SITE_TEMPLATES = {"protostar", "beez3"}
 J3_ADMIN_TEMPLATES = {"isis", "hathor"}

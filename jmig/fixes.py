@@ -12,6 +12,7 @@ from pathlib import Path
 
 import requests
 
+from . import knowledge as K
 from .config import Site, timestamp
 from .remote import Remote
 
@@ -129,6 +130,49 @@ class Fixer:
                         except IOError:
                             pass
         self.log(f"{total} files {'removed' if self.apply else 'would be removed'} (no undo for cache clearing)")
+
+    def removed_api(self, hits: list[dict] | None = None) -> dict:
+        """Third-party plugins calling functions Joomla 4 removed: repair the calls that have an exact replacement
+        (isSite()/isAdmin() → isClient(), fine on Joomla 3.7+ too), disable the plugins that can't be repaired.
+        Files are syntax-checked, written all-or-nothing, pages re-checked with rollback, all undoable."""
+        import re as _re
+        from .audit import scan_removed_api
+        hits = scan_removed_api(self.r, 4) if hits is None else hits
+        res = {"repaired": [], "disabled": []}
+        planned = []
+        for h in [h for h in hits if h.get("repairable")]:
+            for path in h["files"]:
+                src = self.r.read_text(path)
+                if src is None:
+                    continue
+                out = []
+                for line in src.split("\n"):
+                    if not any(g in line for g in K.REMOVED_API_GUARDS):
+                        for rx, new in K.REMOVED_API_REPAIRS.values():
+                            line = _re.sub(rx, new, line)
+                    out.append(line)
+                new = "\n".join(out)
+                if new == src:
+                    continue
+                ok, err = self._php_syntax(new) if self.apply else (True, "")
+                if not ok:
+                    raise RuntimeError(f"{path}: repaired code wouldn't parse ({err}); nothing written")
+                planned.append((path, src, new))
+                self.log(f"{'APPLY ' if self.apply else 'DRYRUN'} {path}: {h['why']} → isClient()")
+            res["repaired"].append(h["extension_id"])
+        if self.apply and planned:
+            w = self._write_planned(planned)
+            if w.get("rolled_back"):
+                raise RuntimeError("a page broke after repairing plugin code; the changes were rolled back")
+        bad = [h["extension_id"] for h in hits if not h.get("repairable")]
+        if bad:
+            self.disable_ext(bad)
+            res["disabled"] = bad
+        if self.apply:
+            self._save_undo("removed-api")
+        if not hits:
+            self.log("no enabled plugins call functions Joomla 4 removed")
+        return res
 
     def disable_ext(self, ids: list[int], force: bool = False, api=None):
         """Disable extensions. With `api` (J4+), plugins go through the Web Services API;
@@ -253,6 +297,7 @@ class Fixer:
         before_all = self._statuses(check_urls)
         before = before_all.get(self.site.url + "/", 0)
         written = []
+        n0 = len(self.undo)  # a rollback only drops the undo entries of this pass
         try:
             for rel, src, new in planned:
                 if src is None:  # a file jmig creates (with any folders it needs)
@@ -282,7 +327,7 @@ class Fixer:
                         self.r.sftp.rmdir(self.r.path(d))
                     except OSError:
                         pass
-            self.undo = [u for u in self.undo if u.get("op") not in ("file", "delete")]
+            self.undo = self.undo[:n0] + [u for u in self.undo[n0:] if u.get("op") not in ("file", "delete")]
             raise RuntimeError(f"template-compat: writing failed ({type(exc).__name__}: {exc}); "
                                f"all {len(written)} file(s) written in this pass were rolled back") from exc
         after_all = self._statuses(check_urls)
@@ -296,7 +341,7 @@ class Fixer:
                     self.r.remove(rel)
                 else:
                     self.r.write_bytes(rel, src.encode())
-            self.undo = [u for u in self.undo if u.get("op") not in ("file", "delete")]
+            self.undo = self.undo[:n0] + [u for u in self.undo[n0:] if u.get("op") not in ("file", "delete")]
             self.log(f"ROLLED BACK: the home page went from HTTP {before} to {after} after these changes; "
                      f"all {len(written)} file(s) restored. Run `jmig {self.site.name} diagnose` to see why.")
             return {"rolled_back": len(written)}
@@ -372,16 +417,279 @@ class Fixer:
                 out[u] = 0
         return out
 
-    def template_compat(self, templates: list[str] | None = None) -> dict:
+    def template_copy(self) -> dict:
+        """For a site already upgraded with in-place repairs: move them into the copy (see template_compat)."""
+        return self.template_compat(force_copy=True)
+
+    def template_compat(self, templates: list[str] | None = None, force_copy: bool = False) -> dict:
         """Repair known J3→J4 code breaks in the site's own templates and layout overrides.
 
-        It never switches templates. Every changed file is (1) re-run through the rules to prove the
-        change is stable, (2) parsed by the site's own PHP before upload, and (3) backed up locally
-        with an undo record. After writing, the home page is fetched; if it was working before and
+        By default the repairs go into a copy, `<site>_<env>_updated`, which takes over the original's
+        styles and menu assignments; the original template stays installed and untouched
+        (JMIG_TEMPLATE_COPY=0 repairs in place instead). Every changed file is (1) re-run through the rules
+        to prove the change is stable, (2) parsed by the site's own PHP before upload, and (3) backed up
+        locally with an undo record. After writing, the home page is fetched; if it was working before and
         now errors, this pass is rolled back automatically."""
         if templates is None:
             rows = self.r.query("SELECT DISTINCT template FROM #__template_styles WHERE client_id = 0")
             templates = [row["template"] for row in rows if row["template"] not in ("cassiopeia", "system")]
+        if force_copy or self.site.get("JMIG_TEMPLATE_COPY", "1").lower() not in ("0", "no", "false", "off"):
+            try:
+                templates = self._use_copies(templates)
+            except Exception:
+                self._save_undo("template-compat")  # whatever was copied/registered so far can be undone
+                raise
+        res = self._compat_pass(templates)
+        self._save_undo("template-compat")
+        return res
+
+    # ── template copies ──────────────────────────────────────────────────────
+    COPY_MARK = "jmig: copy of"
+
+    def copy_name(self, tpl: str) -> str:
+        """`<site>_<env>_updated` (e.g. mysite_dev_updated). If the site has a second template to copy,
+        that one gets its own name added so the two don't collide."""
+        from .config import site_role
+        base = re.sub(r"-(dev|prod)$", "", self.site.name)
+        name = re.sub(r"[^a-z0-9_]", "_", f"{base}_{site_role(self.site)}_updated".lower())
+        xml = self.r.read_text(f"templates/{name}/templateDetails.xml")
+        if xml is not None and f"{self.COPY_MARK} {tpl}," not in xml:
+            name = re.sub(r"[^a-z0-9_]", "_", f"{name}_{tpl}".lower())  # taken by a copy of another template
+        return name
+
+    def _is_copy(self, tpl: str) -> bool:
+        return self.COPY_MARK in (self.r.read_text(f"templates/{tpl}/templateDetails.xml") or "")
+
+    def _copy_source(self, tpl: str) -> str | None:
+        """The template a jmig copy was made from (from its templateDetails.xml mark)."""
+        m = re.search(rf"{re.escape(self.COPY_MARK)} ([\w.-]+),",
+                      self.r.read_text(f"templates/{tpl}/templateDetails.xml") or "")
+        return m.group(1) if m else None
+
+    def _templates_in_use(self) -> set[str]:
+        rows = self.r.query("SELECT DISTINCT s.template FROM #__template_styles s WHERE s.client_id = 0 AND "
+                            "(s.home <> '0' OR s.id IN (SELECT template_style_id FROM #__menu "
+                            "WHERE client_id = 0 AND published >= 0))")
+        return {r_["template"] for r_ in rows}
+
+    def _use_copies(self, templates: list[str]) -> list[str]:
+        """Swap each in-use original that needs repairs for its copy (made and activated here if missing)."""
+        in_use = self._templates_in_use()
+        out = []
+        for tpl in templates:
+            if self._is_copy(tpl):
+                src = self._copy_source(tpl)
+                if src:
+                    self._repoint_module_layouts(src, tpl)
+                out.append(tpl)  # our own copy: repaired in place
+                continue
+            if tpl not in in_use:
+                continue  # unused original: leave it alone
+            dst = self.copy_name(tpl)
+            registered = self.r.scalar("SELECT COUNT(*) FROM #__extensions WHERE type = 'template' AND client_id = 0 "
+                                       "AND element = %s", (dst,))
+            history = {} if registered else self._inplace_history(tpl)
+            if not registered:
+                if not history:
+                    probe = Fixer(self.r, self.site, apply=False, log=lambda m: None)._compat_pass([tpl])
+                    if not probe["fixed"]:
+                        out.append(tpl)  # nothing to repair: no copy needed
+                        continue
+                self._say(f"copy template {tpl} → {dst} and make it the active template"
+                          + (f"; then put back the {len(history)} file(s) of {tpl} that jmig repaired in place earlier, "
+                             "so the original is as it was before jmig" if history else
+                             " (the original stays installed and unchanged)"))
+                if not self.apply:
+                    out.append(tpl)  # dry run: show the repairs against the original
+                    continue
+                urls = self._verify_urls()
+                before = self._statuses(urls)
+                n0 = len(self.undo)
+                self._copy_template(tpl, dst)  # copies the template as it is now (already repaired, if it was)
+                self._activate_copy(tpl, dst)
+                if history:
+                    self._restore_original(tpl, history)
+                after = self._statuses(urls)
+                broke = [u for u in urls if 0 < before.get(u, 0) < 500 and not 0 < after.get(u, 0) < 500]
+                if broke:
+                    self._rollback_since(n0, "template-copy")
+                    raise RuntimeError(f"pages broke after switching to {dst} ({', '.join(broke)}); "
+                                       "the copy was removed and the site put back as it was")
+                self._say(f"{dst} is active; {len(urls)} page(s) re-checked: fine")
+            else:
+                self._activate_copy(tpl, dst)
+            out.append(dst)
+        return out
+
+    def _inplace_history(self, tpl: str) -> dict:
+        """Files under templates/<tpl> that earlier template-compat runs changed in place: path → the first undo op
+        recorded for it ('file' = jmig's backup of the original, 'delete' = a file jmig created)."""
+        first: dict[str, dict] = {}
+        for f in sorted(self.site.subdir("changes").glob("*-template-compat.json")):
+            try:
+                ops = json.loads(f.read_text()).get("ops", [])
+            except ValueError:
+                continue
+            for op in ops:
+                path = op.get("path", "")
+                if op.get("op") in ("file", "delete") and path.startswith(f"templates/{tpl}/") and path not in first:
+                    first[path] = op
+        return first
+
+    def _restore_original(self, tpl: str, history: dict) -> None:
+        """Put templates/<tpl> back as it was before jmig's in-place repairs (each step backed up and undoable)."""
+        bdir = self.site.subdir("backups") / "template-copy" / timestamp()
+        restored = removed = missing = 0
+        for path, op in sorted(history.items()):
+            cur = self.r.read_bytes(path)
+            if op["op"] == "file":
+                orig = Path(op["backup"])
+                if not orig.exists():
+                    missing += 1
+                    self._say(f"SKIP {path}: jmig's backup of the original is gone ({orig}); left as it is")
+                    continue
+                data = orig.read_bytes()
+                if cur == data:
+                    continue
+            elif cur is None:
+                continue  # a file jmig created that's already gone
+            if cur is not None:
+                local = bdir / path
+                local.parent.mkdir(parents=True, exist_ok=True)
+                local.write_bytes(cur)
+                local.chmod(0o600)
+                self.undo.append({"op": "file", "path": path, "backup": str(local)})
+            if op["op"] == "file":
+                self.r.write_bytes(path, data)
+                restored += 1
+            else:
+                self.r.remove(path)
+                removed += 1
+                for d in reversed(op.get("dirs", [])):
+                    try:
+                        self.r.sftp.rmdir(self.r.path(d))
+                    except OSError:
+                        pass
+        self._say(f"original {tpl}: {restored} file(s) restored, {removed} jmig-added file(s) removed"
+                  + (f", {missing} left as they are (backup missing)" if missing else ""))
+
+    def _rollback_since(self, n0: int, label: str) -> None:
+        """Undo this run's ops from index n0 on, straight away."""
+        ops = self.undo[n0:]
+        if not ops:
+            return
+        tmp = self.site.subdir("changes") / f"{timestamp()}-{label}-rollback.json"
+        tmp.write_text(json.dumps({"site": self.site.name, "fix": label, "ops": ops}, indent=2, default=str))
+        restore(self.r, tmp, apply=True, log=self.log)
+        del self.undo[n0:]
+
+    def _copy_template(self, src: str, dst: str) -> None:
+        """Copy templates/<src> to templates/<dst> and register it (extension row, language files, styles)."""
+        import stat as _stat
+        base, new_base = f"templates/{src}", f"templates/{dst}"
+        if self.r.isdir(new_base):
+            raise RuntimeError(f"{new_base} already exists but isn't registered in Joomla; remove it or "
+                               "register it first (nothing was copied)")
+        self.undo.append({"op": "delete_tree", "path": new_base})
+        text_ext = (".php", ".css", ".js", ".xml", ".ini", ".json", ".less", ".scss", ".html", ".txt")
+        n = 0
+        for rel, a in sorted(self.r.walk(base)):
+            if _stat.S_ISDIR(a.st_mode or 0):
+                continue
+            data = self.r.read_bytes(rel)
+            if data is None:
+                continue
+            if rel.lower().endswith(text_ext):  # keep the copy self-contained
+                data = data.replace(f"templates/{src}/".encode(), f"templates/{dst}/".encode())
+            out_rel = new_base + rel[len(base):].replace(f"tpl_{src}.", f"tpl_{dst}.")
+            if out_rel == f"{new_base}/templateDetails.xml":
+                x = data.decode("utf-8", "replace")
+                x = re.sub(r"<name>[^<]*</name>", f"<name>{dst}</name>", x, count=1)
+                mark = f"<!-- {self.COPY_MARK} {src}, made {timestamp()} by jmig template-compat -->"
+                m = re.search(r"\?>", x)
+                x = x[:m.end()] + "\n" + mark + x[m.end():] if m and x.lstrip().startswith("<?xml") else mark + "\n" + x
+                data = x.encode()
+            self.r.write_bytes(out_rel, data)
+            n += 1
+        self._say(f"copied {n} files {base} → {new_base}")
+        for lang in self.r.listdir("language"):
+            for suffix in (".ini", ".sys.ini"):
+                rel = f"language/{lang.filename}/{lang.filename}.tpl_{src}{suffix}"
+                data = self.r.read_bytes(rel)
+                if data is not None:
+                    new_rel = f"language/{lang.filename}/{lang.filename}.tpl_{dst}{suffix}"
+                    self.r.write_bytes(new_rel, data)
+                    self.undo.append({"op": "delete", "path": new_rel, "dirs": []})
+        ext = self.r.query("SELECT * FROM #__extensions WHERE type = 'template' AND client_id = 0 AND element = %s",
+                           (src,))[0]
+        row = {k: v for k, v in ext.items() if k != "extension_id"}
+        row.update(element=dst, name=dst)
+        try:
+            mc = json.loads(row.get("manifest_cache") or "{}") or {}
+            mc["name"] = dst
+            row["manifest_cache"] = json.dumps(mc)
+        except ValueError:
+            pass
+        new_id = self._insert("#__extensions", "extension_id", row)
+        self._say(f"registered template {dst} (extension {new_id})")
+        for st in self.r.query("SELECT * FROM #__template_styles WHERE client_id = 0 AND template = %s ORDER BY id",
+                               (src,)):
+            r_ = {k: v for k, v in st.items() if k != "id"}
+            r_.update(template=dst, home="0", title=f"{st['title']} (updated)")
+            sid = self._insert("#__template_styles", "id", r_)
+            self._say(f"style {st['id']} '{st['title']}' copied as style {sid}")
+
+    def _insert(self, table: str, key: str, row: dict) -> int:
+        cols = list(row)
+        self.r.execute(f"INSERT INTO {table} ({', '.join(f'`{c}`' for c in cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
+                       tuple(row[c] for c in cols))
+        new_id = int(self.r.scalar(f"SELECT MAX(`{key}`) FROM {table}"))
+        self.undo.append({"op": "delete_row", "table": table, "key": key, "id": new_id})
+        return new_id
+
+    def _activate_copy(self, src: str, dst: str) -> None:
+        """Move the default style and menu assignments from the original's styles to the copy's matching styles."""
+        orig = self.r.query("SELECT id, title, home FROM #__template_styles WHERE client_id = 0 AND template = %s", (src,))
+        copies = {s["title"]: s for s in self.r.query("SELECT id, title FROM #__template_styles WHERE client_id = 0 "
+                                                       "AND template = %s", (dst,))}
+        mapping = {}
+        for o in orig:
+            c = copies.get(f"{o['title']} (updated)")
+            if c:
+                mapping[int(o["id"])] = int(c["id"])
+        for o in orig:
+            new = mapping.get(int(o["id"]))
+            if new and str(o["home"]) != "0":
+                self._update("#__template_styles", "id", new, "home", o["home"])
+                self._update("#__template_styles", "id", o["id"], "home", "0")
+        if mapping:
+            ids = ", ".join(str(i) for i in mapping)
+            for m in self.r.query(f"SELECT id, template_style_id FROM #__menu WHERE client_id = 0 AND template_style_id IN ({ids})"):
+                self._update("#__menu", "id", m["id"], "template_style_id", mapping[int(m["template_style_id"])])
+        self._repoint_module_layouts(src, dst)
+
+    def _repoint_module_layouts(self, src: str, dst: str) -> None:
+        """Modules whose layout names the original template ("layout": "<src>:<name>") make Joomla load that
+        template's unrepaired override even though the copy is active. Point them at the copy's override."""
+        rows = self.r.query("SELECT id, module, params FROM #__modules WHERE client_id = 0 AND params LIKE %s",
+                            (f'%"layout":"{src}:%',))
+        for m in rows:
+            try:
+                params = json.loads(m["params"] or "{}")
+            except ValueError:
+                continue
+            layout = params.get("layout") or ""
+            if not layout.startswith(f"{src}:"):
+                continue
+            name = layout.split(":", 1)[1]
+            if not self.r.exists(f"templates/{dst}/html/{m['module']}/{name}.php"):
+                self._say(f"REVIEW module {m['id']} ({m['module']}) uses layout {layout}, "
+                          f"but {dst} has no html/{m['module']}/{name}.php; left as it is")
+                continue
+            params["layout"] = f"{dst}:{name}"
+            self._update("#__modules", "id", m["id"], "params", json.dumps(params, separators=(",", ":")))
+
+    def _compat_pass(self, templates: list[str]) -> dict:
         bdir = self.site.subdir("backups") / "template-compat" / timestamp()
         planned: list[tuple[str, str, str]] = []  # (rel, original, new)
         fixed = review = 0
@@ -420,11 +728,10 @@ class Fixer:
         if self.apply and planned:
             res = self._write_planned(planned)
             if res.get("rolled_back"):
-                return {"fixed": 0, "review": review, "rolled_back": res["rolled_back"]}
-        self._save_undo("template-compat")
+                return {"fixed": 0, "review": review, "rolled_back": res["rolled_back"], "templates": templates}
         if not fixed and not review:
             self._say("no known J3→J4 code breaks found in " + ", ".join(templates))
-        return {"fixed": fixed, "review": review}
+        return {"fixed": fixed, "review": review, "templates": templates}
 
     def _plan_compat_css(self, base: str, planned: list) -> int:
         """For a J3 (Bootstrap 2 / IcoMoon) template: add jmig-j4-compat.css and Joomla 4's icon CSS,
@@ -594,6 +901,22 @@ class Fixer:
         return index_src[:m.start()] + line + index_src[m.start():], True
 
 
+def _remove_tree(remote: Remote, rel: str) -> None:
+    import stat as _stat
+    if not rel.strip("/").startswith("templates/") or rel.strip("/") == "templates":
+        raise RuntimeError(f"refusing to delete {rel}: jmig only removes template folders it created")
+    entries = sorted(remote.walk(rel), key=lambda e: e[0].count("/"), reverse=True)
+    for path, a in entries:
+        try:
+            remote.sftp.rmdir(remote.path(path)) if _stat.S_ISDIR(a.st_mode or 0) else remote.remove(path)
+        except OSError:
+            pass
+    try:
+        remote.sftp.rmdir(remote.path(rel))
+    except OSError:
+        pass
+
+
 def restore(remote: Remote, path: Path, apply: bool, log=print, api=None):
     data = json.loads(Path(path).read_text())
     for op in reversed(data["ops"]):
@@ -620,6 +943,10 @@ def restore(remote: Remote, path: Path, apply: bool, log=print, api=None):
                         remote.sftp.rmdir(remote.path(d))
                     except OSError:
                         pass  # not empty any more: leave it
+        elif op["op"] == "delete_tree":
+            log(f"{'APPLY ' if apply else 'DRYRUN'} delete folder {op['path']} and everything in it (created by jmig)")
+            if apply:
+                _remove_tree(remote, op["path"])
         elif op["op"] == "file":
             log(f"{'APPLY ' if apply else 'DRYRUN'} restore {op['path']} from {op['backup']}")
             if apply:

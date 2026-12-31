@@ -273,7 +273,7 @@ class Remote:
             return abs_path[len(sr):] or "/"
         return abs_path
 
-    def php_probe(self, body: str) -> dict:
+    def php_probe(self, body: str, timeout: int = 60) -> dict:
         """Upload a one-time, token-protected PHP script to the web root, run it over HTTPS,
         delete it, and return its JSON output. `body` must echo JSON."""
         import secrets
@@ -285,7 +285,7 @@ class Remote:
         self._deployed = True
         self.write_bytes(name, php.encode())
         try:
-            resp = requests.get(f"{self.site.url}/{name}", params={"t": token}, timeout=60)
+            resp = requests.get(f"{self.site.url}/{name}", params={"t": token}, timeout=timeout)
             resp.raise_for_status()
             return resp.json()
         finally:
@@ -412,7 +412,27 @@ class Remote:
     # ── Database ───────────────────────────────────────────────────────────
     @property
     def prefix(self) -> str:
+        self.check_db_settings()
         return self.site.get("JMIG_DB_PREFIX") or self.joomla_config().get("dbprefix", "jos_")
+
+    def check_db_settings(self) -> None:
+        """Stop if the site file names a different database or table prefix than the site itself uses.
+
+        Otherwise jmig would back up, audit and fix the wrong tables (or none) without noticing.
+        With JMIG_DB_VIA=http the bridge always connects with configuration.php, so a mismatch is always wrong.
+        """
+        if getattr(self, "_db_settings_ok", False):
+            return
+        cfg = self.joomla_config()
+        wrong = []
+        for key, ck in (("JMIG_DB_NAME", "db"), ("JMIG_DB_PREFIX", "dbprefix")):
+            mine, theirs = self.site.get(key), cfg.get(ck)
+            if mine and theirs and mine != theirs:
+                wrong.append(f"{key} (site file: {mine}, configuration.php: {theirs})")
+        if wrong:
+            raise SystemExit(f"sites/{self.site.name}.env doesn't match the site's own database settings: "
+                             f"{'; '.join(wrong)}. Fix or remove them (jmig reads configuration.php when they're unset).")
+        self._db_settings_ok = True
 
     @property
     def db(self):
