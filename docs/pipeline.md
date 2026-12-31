@@ -1,7 +1,7 @@
 # The upgrade pipeline (`jmig <site> run`)
 
 ```bash
-pipenv run jmig mysite-dev run          # the next stage on dev: 3.10→4.4, then 4.4→5.4, then 5.4→6
+pipenv run jmig mysite-dev run          # the next stage on dev: (3.x→3.10 if needed), 3.10→4.4, then 4.4→5.4, then 5.4→6
 pipenv run jmig mysite-dev run --all    # keep going until Joomla 6 or something needs you
 pipenv run jmig mysite-prod run         # the same stage on prod; refuses until dev has completed it
 pipenv run jmig status                # every site: version, blockers, where each run stands
@@ -13,6 +13,10 @@ A run does everything that can be automated. Where Joomla needs a click, jmig pr
 macOS notification, and **watches until it sees the change**, so there's no "press Enter". Ctrl-C, a crash or a
 stop for a decision are all safe: rerun the same command and it continues where it stopped
 (`--restart` starts the stage over).
+
+A site on Joomla 3.9 or older gets an extra first stage, **3.10**: the same steps, bringing it to 3.10.12
+(required before Joomla 4). Its gate only stops on what blocks any update (paths, the database, `installation/`);
+Joomla 4 readiness (PHP, extensions, templates) is listed and waits for the 4.4 stage. `heal_post` is skipped.
 
 | Step | What happens | You do |
 | --- | --- | --- |
@@ -28,9 +32,9 @@ stop for a decision are all safe: rerun the same command and it continues where 
 | `package` | downloads the right Joomla *Update package* from GitHub | – |
 | `offline` | prod by default: site offline via `configuration.php` | – |
 | `upgrade` | waits until it detects the new Joomla version | *Upload & Update* in Joomla Update |
-| `update_log` | waits for Joomla to finish, then reads its update log. If the database update stopped partway, resumes it (`schema-resume`) and waits for the core files to be reinstalled | *Reinstall Joomla core files* (only then) |
+| `update_log` | waits for Joomla to finish, then reads its update log. If Joomla stopped before finishing (an extension crashed it), shows Joomla's error, disables plugins calling removed functions and waits for the update to be run again. If the database update stopped partway, resumes it (`schema-resume`) and waits for the core files to be reinstalled | *Reinstall Joomla core files* (only then) |
 | `post_cache` | clears cache/tmp | – |
-| `heal_post` | repairs the site's own template for the new Joomla (`template-compat`); turns off passwordless login | – |
+| `heal_post` | copies the site's template to `<site>_<env>_updated` (e.g. `mysite_dev_updated`), repairs the copy for the new Joomla and makes it the active template, so the original stays installed and untouched (`template-compat`); turns off passwordless login | – |
 | `db_fix` | waits until the core schema is current | *System → Database → Fix* (only if asked) |
 | `audit_post` | post-upgrade audit | – |
 | `online` | site back online | – |

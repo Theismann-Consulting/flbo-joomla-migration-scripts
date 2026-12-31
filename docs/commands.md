@@ -26,6 +26,8 @@
 | `template-compat` | the site's Joomla 3 template on Joomla 4+ ([template-compat](commands.md#keeping-a-sites-own-template-working-template-compat)) |
 | `disable-passwordless` | turn off Joomla 4's WebAuthn passwordless login (the "Web Authentication" button) |
 | `schema-resume` | Joomla Update said "completed with errors" ([gotchas](gotchas.md)) |
+| `removed-api` | *Call to undefined method …::isSite()/isAdmin()*: repairs those calls in third-party plugins, disables plugins calling other removed functions |
+| `template-copy` | a site upgraded before template copies existed: move jmig's in-place template repairs into `<site>_<env>_updated` and restore the original |
 
 Every fix that writes to the database needs an explicit route, `--via db` (or `--via api` where the Joomla 4+ API can
 do it). Every applied change writes `reports/<site>/changes/<timestamp>-<fix>.json`, which `jmig <site> restore`
@@ -33,7 +35,19 @@ replays in reverse.
 
 ## Keeping a site's own template working (`template-compat`)
 
-jmig never switches templates. It makes the site's existing Joomla 3 template work and look the same on Joomla 4+:
+jmig keeps the site's own design: it makes the site's Joomla 3 template work and look the same on Joomla 4+. The repairs go
+into a **copy** named `<site>_<env>_updated` (e.g. `mysite_dev_updated`). It gets copies of the template's styles
+("… (updated)"), takes over the default style and menu assignments, and becomes the active template. The original
+stays installed and untouched, so you can switch back in *System → Site Templates* at any time. Later stages repair the
+copy in place. `JMIG_TEMPLATE_COPY=0` repairs the original instead. A copy is made only when something needs repairing.
+
+**Sites upgraded before the copy existed** (their template was repaired in place):
+`pipenv run jmig <site> fix template-copy --apply` copies the repaired template, makes the copy active, then puts
+the original's files back exactly as they were before jmig (from the backups in its undo records) and removes the
+files jmig added to it. Pages are re-checked; if any break, it all rolls back. The pipeline does the same by itself
+at the next stage for a site still mid-migration.
+
+What gets repaired:
 
 * **Code repairs** for Joomla 4 API breaks (`$item->params` in menu layouts, `getCfg()`, `JRequest`, removed
   `behavior.*` calls, `general.css`), and jQuery loaded when the template's scripts need it.

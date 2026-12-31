@@ -105,6 +105,8 @@ class Session:
     ran: dict = field(default_factory=dict)  # file → statements that succeeded
     last_file: str = ""
     complete_line: bool = False
+    finalising: bool = False  # Joomla reached its "Finalising installation" step (database updates come after it)
+    last_time: str = ""       # timestamp of the session's latest log line
 
 
 def update_log_lines(remote) -> list[str]:
@@ -125,17 +127,32 @@ def update_log_lines(remote) -> list[str]:
 
 
 def last_session(remote) -> Session | None:
-    lines = update_log_lines(remote)
-    starts = [i for i, l in enumerate(lines) if "Update started by" in l]
-    if not starts:
+    return parse_session(update_log_lines(remote))
+
+
+def parse_session(lines: list[str]) -> Session | None:
+    """The last Joomla Update run in the log. A run starts at "Update started by" (Joomla 4+) or, when that
+    line is missing (Joomla 3), at "Starting installation of new version"."""
+    start, installing = None, False
+    for i, l in enumerate(lines):
+        if "Update started by" in l:
+            start, installing = i, False
+        elif "Starting installation of new version" in l:
+            if start is None or installing:
+                start = i
+            installing = True
+    if start is None:
         return None
-    s = Session()
-    for line in lines[starts[-1]:]:
+    s = Session(started=lines[start].split("\t")[0])
+    for line in lines[start:]:
         msg = line.split("\t")[-1]
+        if line[:1].isdigit():
+            s.last_time = line.split("\t")[0].split(" ")[0]
         if "Update started by" in msg:
-            s.started = line.split("\t")[0]
             m = re.search(r"Old version is ([\d.]+)", msg)
             s.old_version = m.group(1) if m else ""
+        if "Finalising installation" in msg:
+            s.finalising = True
         m = re.match(r"Ran query from file ([\w.-]+)\.\s+Query text:", msg)
         if m:
             s.ran[m.group(1)] = s.ran.get(m.group(1), 0) + 1

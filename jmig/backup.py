@@ -26,6 +26,9 @@ def dump(remote: Remote, site: Site, label: str = "manual", all_tables: bool = F
     tables = [next(iter(r.values())) for r in remote.query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'")]
     if not all_tables:
         tables = [t for t in tables if t.startswith(prefix)]
+    if not tables:
+        raise RuntimeError(f"no tables with the prefix '{prefix}' in this database: nothing to back up. "
+                           "Check JMIG_DB_PREFIX / JMIG_DB_NAME against the site's configuration.php.")
     out = site.subdir("backups") / f"db-{label}-{timestamp()}.sql.gz"
     with gzip.open(out, "wt", encoding="utf-8") as fh:
         fh.write("-- jmig dump\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n\n")

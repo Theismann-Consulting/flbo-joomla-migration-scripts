@@ -46,17 +46,63 @@ def _default_template(facts: dict) -> str | None:
     return None
 
 
+def _template_copies(facts: dict) -> dict[str, str]:
+    """jmig template copies → the template each was copied from. A copy's styles carry the original's style
+    titles plus " (updated)" (see Fixer._copy_template), and its name ends in _updated."""
+    styles = [s for s in facts.get("template_styles") or [] if int(s["client_id"]) == 0]
+    by_title = {s["title"]: s["template"] for s in styles}
+    out = {}
+    for s in styles:
+        title, tpl = s.get("title") or "", s["template"]
+        src = by_title.get(title[:-len(" (updated)")]) if title.endswith(" (updated)") else None
+        if src and src != tpl and "_updated" in tpl:
+            out[tpl] = src
+    return out
+
+
+def _canonical(facts: dict) -> dict:
+    """The facts with jmig's template copies folded into their originals, so a site running a copy compares
+    equal to one running the (repaired) original. Notes what was folded under "_copies"."""
+    copies = _template_copies(facts)
+    if not copies:
+        return facts
+    f = dict(facts)
+    f["template_styles"] = [dict(s, template=copies.get(s["template"], s["template"]))
+                            for s in facts.get("template_styles") or []]
+    exts, seen = [], set()
+    for e in facts.get("third_party_extensions") or []:
+        if e.get("type") == "template" and e.get("element") in copies:
+            e = dict(e, element=copies[e["element"]])
+        k = _ext_key(e)
+        if k not in seen:
+            seen.add(k)
+            exts.append(e)
+    f["third_party_extensions"] = exts
+    f["_copies"] = copies
+    return f
+
+
 def compare(dev_file: Path, prod_file: Path) -> tuple[list[tuple[str, str]], dict]:
-    dev = json.loads(dev_file.read_text())["facts"]
-    prod = json.loads(prod_file.read_text())["facts"]
+    dev = _canonical(json.loads(dev_file.read_text())["facts"])
+    prod = _canonical(json.loads(prod_file.read_text())["facts"])
     out: list[tuple[str, str]] = []
 
     def add(level, msg):
         out.append((level, msg))
 
-    if dev.get("joomla_version") != prod.get("joomla_version"):
-        add("BLOCKER", f"Joomla version differs: dev {dev.get('joomla_version')} vs prod {prod.get('joomla_version')}. "
-                       "Audit both at the same stage before comparing.")
+    for side, facts in (("dev", dev), ("prod", prod)):
+        for copy, src in sorted((facts.get("_copies") or {}).items()):
+            other = prod if side == "dev" else dev
+            if src not in (other.get("_copies") or {}).values():  # both on copies (names differ per env): fine
+                add("WARN", f"{side} runs jmig's repaired copy {copy} of {src}; the other site runs {src} itself "
+                            "(compared as the same template; template-compat repairs may differ, so check the "
+                            "post-upgrade visual comparison)")
+
+    dj, pj = dev.get("joomla_version"), prod.get("joomla_version")
+    if _mm(dj) != _mm(pj):
+        add("BLOCKER", f"Joomla version differs: dev {dj} vs prod {pj}. Audit both at the same stage before comparing.")
+    elif dj != pj:  # same stage, newer patch release since dev rehearsed (stages take the latest x.y.z)
+        add("WARN", f"Joomla patch release differs: dev {dj} vs prod {pj} (same {_mm(pj)} stage)")
     for label, key in (("Database", "db_version"),):
         if _mm(dev.get(key)) != _mm(prod.get(key)):
             add("WARN", f"{label} differs: dev {dev.get(key)} vs prod {prod.get(key)}")

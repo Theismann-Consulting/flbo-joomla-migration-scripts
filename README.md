@@ -1,6 +1,6 @@
 # Joomla 3 → 6 migration scripts
 
-Upgrades Joomla sites in place from **Joomla 3.10 to Joomla 6**, by way of 4.4 and 5.4. Every site has a **dev** and a
+Upgrades Joomla sites in place from **Joomla 3 to Joomla 6**, by way of 3.10, 4.4 and 5.4. Every site has a **dev** and a
 **prod** copy: each step is tried on dev first, then repeated on prod.
 
 Joomla's own updater does the upgrades. These scripts back up the site first, fix what usually breaks, and check
@@ -27,12 +27,16 @@ You can stop it at any time; running it again carries on where it left off.
 4. **Optional, new template:** move the site to a Cassiopeia-based template that keeps its design. That's done per site,
    see [site-migrations/](site-migrations/README.md).
 5. **On Joomla 6:** turn on automatic updates in Joomla's settings.
+6. **Optional, Amazon S3:** send Akeeba backups to S3 and move uploaded media there with `js3`
+   ([docs/s3.md](docs/s3.md)).
 
 ## What's in this folder
 
 | Folder | What it is |
 | --- | --- |
 | `jmig/` | the migration tool (the same for every site) |
+| `js3/` | Amazon S3 for Akeeba backups and the Media Manager ([docs/s3.md](docs/s3.md)) |
+| `joomla/` | Joomla extensions the tools install (`plg_filesystem_js3`, the Media Manager's S3 adapter) |
 | `sites/` | one settings file per site (passwords included, never committed) |
 | `site-migrations/` | per-site template moves (shared tools + an anonymised example; your sites' own folders stay private) |
 | `docs/` | the detailed documentation |
@@ -46,6 +50,7 @@ You can stop it at any time; running it again carries on where it left off.
 * [Commands, fixes and database access](docs/commands.md): everything you can run by hand
 * [Joomla and hosting gotchas](docs/gotchas.md): problems we hit and how they're handled
 * [Moving a site to a new template, in detail](docs/template-moves.md)
+* [Amazon S3 for backups and media (js3)](docs/s3.md)
 * [Testing](docs/testing.md)
 * [Example template move](site-migrations/example/README.md): a finished, anonymised example
 

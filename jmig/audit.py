@@ -50,12 +50,12 @@ class Audit:
         steps = [
             self.check_version, self.check_config, self.check_paths, self.check_php,
             self.check_db_server, self.check_charset, self.check_schema,
-            self.check_extensions, self.check_templates, self.check_menus,
-            self.check_modules, self.check_content, self.check_users,
+            self.check_extensions, self.check_removed_api, self.check_templates, self.check_menus,
+            self.check_captcha, self.check_modules, self.check_content, self.check_users,
             self.check_update_sites_fn, self.check_api, self.check_files,
         ]
         db_steps = {"check_db_server", "check_charset", "check_schema", "check_extensions", "check_templates",
-                    "check_menus", "check_modules", "check_content", "check_users", "check_update_sites_fn", "check_api"}
+                    "check_menus", "check_captcha", "check_modules", "check_removed_api", "check_content", "check_users", "check_update_sites_fn", "check_api"}
         db_ok = True
         try:
             self.r.scalar("SELECT 1")
@@ -301,6 +301,20 @@ class Audit:
             "file": None, "package": None,
         }.get(t)
 
+    def check_removed_api(self):
+        """Third-party plugins that call functions the next Joomla major removed."""
+        nxt = self.major + 1
+        if nxt not in K.REMOVED_API:
+            return
+        hits = scan_removed_api(self.r, nxt)
+        self.facts["removed_api_plugins"] = hits
+        if hits:
+            self.add("BLOCKER", "extensions", f"{len(hits)} plugin(s) call functions Joomla {nxt} removed",
+                     [f"[{h['extension_id']}] {h['folder']}/{h['element']}: {h['why']} ({h['file']})" for h in hits],
+                     f"They would crash the site (and Joomla Update itself) on Joomla {nxt}. Update them to a "
+                     f"Joomla {nxt} version. The 'removed-api' heal repairs isSite()/isAdmin() calls before the upgrade "
+                     "and disables plugins it can't repair.")
+
     def check_extensions(self):
         rows = self.r.query("SELECT extension_id, name, type, element, folder, client_id, enabled, manifest_cache "
                             "FROM #__extensions ORDER BY type, element")
@@ -428,6 +442,32 @@ class Audit:
         if tp:
             self.add("INFO", "menus", "Menu items depending on third-party components",
                      [f"{k}: {v}" for k, v in tp.most_common()])
+
+    def check_captcha(self):
+        """Forms whose captcha names a plugin that isn't installed and enabled show an empty, required Captcha
+        field, so visitors can't send them (e.g. Joomla 3's 'recaptcha' plugin is gone by Joomla 6)."""
+        plugins = {r_["element"]: int(r_["enabled"]) for r_ in
+                   self.r.query("SELECT element, enabled FROM #__extensions WHERE type = 'plugin' AND folder = 'captcha'")}
+        usable = sorted(p for p, on in plugins.items() if on)
+        global_cap = (self.r.joomla_config().get("captcha") or "0").strip()
+        wanted = {"Global Configuration → Site → Default Captcha": global_cap}
+        for row in self.r.query("SELECT element, params FROM #__extensions WHERE type = 'component' "
+                                "AND element IN ('com_contact', 'com_users')"):
+            try:
+                cap = (json.loads(row["params"] or "{}") or {}).get("captcha")
+            except ValueError:
+                continue
+            if cap not in (None, ""):  # "" = use the global default
+                wanted[f"{row['element']} Options → Captcha"] = str(cap)
+        bad = [f"{where}: '{cap}' ({'disabled' if cap in plugins else 'not installed'})"
+               for where, cap in wanted.items() if cap not in ("0", "") and plugins.get(cap) != 1]
+        if bad:
+            self.add("BLOCKER" if self.major >= 4 else "WARN", "captcha",
+                     "Captcha set to a plugin that isn't available: contact/registration forms show an empty "
+                     "required Captcha field", bad + [f"usable captcha plugins: {', '.join(usable) or 'none'}"],
+                     "Pick an enabled captcha (or None) in the setting(s) above, then test-send a contact form.")
+        elif global_cap not in ("0", ""):
+            self.add("OK", "captcha", f"Default captcha '{global_cap}' is installed and enabled")
 
     def check_modules(self):
         rows = self.r.query("SELECT module, position, COUNT(*) AS n FROM #__modules WHERE client_id = 0 AND published = 1 "
@@ -640,3 +680,44 @@ def save(au: "Audit", site: Site, label: str | None = None):
     md.write_text(au.to_markdown())
     js.write_text(au.to_json())
     return md, js
+
+
+def scan_removed_api(remote, major: int) -> list[dict]:
+    """Enabled third-party plugins whose PHP calls something Joomla `major` removed (unguarded calls only)."""
+    import stat
+    rules = [(re.compile(rx), why) for rx, why in K.REMOVED_API.get(major, [])]
+    if not rules:
+        return []
+    rows = remote.query("SELECT extension_id, folder, element, manifest_cache FROM #__extensions "
+                        "WHERE type = 'plugin' AND enabled = 1 AND extension_id >= 10000")
+    out = []
+    for e in rows:
+        if '"Joomla! Project"' in (e.get("manifest_cache") or ""):
+            continue
+        found: dict[str, list] = {}
+
+        def walk(rel: str, depth: int = 0) -> None:
+            try:
+                items = remote.listdir(rel)
+            except Exception:
+                return
+            for a in items:
+                p = f"{rel}/{a.filename}"
+                if stat.S_ISDIR(a.st_mode):
+                    if depth < 3:
+                        walk(p, depth + 1)
+                elif a.filename.endswith(".php"):
+                    for line in (remote.read_text(p) or "").splitlines():
+                        if any(g in line for g in K.REMOVED_API_GUARDS):
+                            continue
+                        for rx, why in rules:
+                            if rx.search(line) and p not in found.setdefault(why, []):
+                                found[why].append(p)
+
+        walk(f"plugins/{e['folder']}/{e['element']}")
+        if found:
+            files = sorted({f for fs in found.values() for f in fs})
+            out.append({"extension_id": int(e["extension_id"]), "folder": e["folder"], "element": e["element"],
+                        "why": ", ".join(found), "file": files[0], "files": files,
+                        "repairable": all(w in K.REMOVED_API_REPAIRS for w in found)})
+    return out
